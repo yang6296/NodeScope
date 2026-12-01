@@ -1,0 +1,57 @@
+name: Build NodeScope
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: Windows-x64
+          - runner: macos-15
+            platform: macOS-Apple-Silicon
+          - runner: macos-15-intel
+            platform: macOS-Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.17,<7"
+      - run: python -m unittest discover -s tests
+      - run: python -m PyInstaller --noconfirm NodeScope.spec
+      - name: Verify Windows application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath ".\dist\NodeScope.exe" -ArgumentList "--smoke-test" -PassThru -Wait -WindowStyle Hidden
+          exit $app.ExitCode
+      - name: Verify and archive macOS application
+        if: runner.os == 'macOS'
+        run: |
+          dist/NodeScope.app/Contents/MacOS/NodeScope --smoke-test
+          ditto -c -k --keepParent dist/NodeScope.app dist/NodeScope-${{ matrix.platform }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NodeScope-${{ matrix.platform }}
+          path: ${{ runner.os == 'Windows' && 'dist/NodeScope.exe' || format('dist/NodeScope-{0}.zip', matrix.platform) }}
+          if-no-files-found: error
+      - name: Package macOS Python launcher
+        if: runner.os == 'Windows'
+        run: python scripts/package_macos_source.py
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: NodeScope-macOS-source
+          path: dist/NodeScope-macOS.zip

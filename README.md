@@ -2,6 +2,8 @@
 
 NodeScope 是面向 Windows 和 macOS 的中文桌面应用，用于在同一个局域网里查看 Jetson、树莓派和其他 Linux 设备，并从系统终端登录设备。
 
+V1.1 加入用户名、明文密码和逐行复制。Windows 重复启动中位耗时从 2.316 秒降到 0.459 秒。测试环境、输入响应结果、逐次样本及复测命令见 [V1.1 性能报告](docs/performance-v1.1.md)。
+
 ## 开始使用
 
 1. 从 [Releases](https://github.com/yang6296/NodeScope/releases) 下载对应系统的文件。Windows 请将 `NodeScope-Windows-x64.zip` **完整解压**，保留同目录下的 `_internal` 文件夹，双击 `NodeScope/NodeScope.exe`。macOS 按芯片选择 Apple Silicon 或 Intel 压缩包，解压后打开 `NodeScope.app`。另外提供 `NodeScope-macOS-source.zip`，内含双击启动脚本，需要带 Tk 的 Python 3.11 或以上版本及首次联网安装依赖。

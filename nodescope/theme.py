@@ -78,9 +78,9 @@ class Theme:
         im = tk.PhotoImage(master=root, width=size, height=size)
         center, radius = (size - 1) / 2, self.px(5)
         for y in range(size):
-            for x in range(size):
-                if (x - center) ** 2 + (y - center) ** 2 <= radius ** 2:
-                    im.put(color, (x, y))
+            pixels = [x for x in range(size) if (x - center) ** 2 + (y - center) ** 2 <= radius ** 2]
+            if pixels:
+                im.put(color, to=(pixels[0], y, pixels[-1]+1, y+1))
         return im
 
     def topology(self, parent, compact=False):

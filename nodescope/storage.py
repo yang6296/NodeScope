@@ -12,7 +12,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace as dataclass_replace
+from dataclasses import asdict, dataclass, field, replace as dataclass_replace
 
 
 @dataclass(frozen=True)
@@ -107,6 +107,12 @@ class _Entry:
     slot: str
 
 
+@dataclass(frozen=True)
+class Credential:
+    slot: str
+    password: str = field(repr=False)
+
+
 class Store:
     def __init__(self, directory: str | Path | None = None, *, backend=None):
         self.directory = Path(directory) if directory is not None else config_directory()
@@ -114,6 +120,8 @@ class Store:
         self._journal = self.directory / "credentials-pending.json"
         self._mutex = threading.RLock()
         self._backend = backend
+        self._index_version = None
+        self._credential_index = {}
 
     @contextmanager
     def _locked(self):
@@ -253,14 +261,32 @@ class Store:
             return device
 
     def password(self, device_id: str, *, expected_device: Device | None = None) -> str:
+        return self.read_credential(device_id, expected_device=expected_device).password
+
+    def read_credential(self, device_id: str, *, expected_device: Device | None = None,
+                        cached: Credential | None = None) -> Credential:
         with self._locked():
-            entry = self._entry(self._read(), device_id, expected_device)
+            # A poll of N devices shares one parsed index. save/delete/trust
+            # still read fresh data; their atomic replace changes the file ID.
+            try:
+                stat = self.path.stat()
+                version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            except FileNotFoundError:
+                version = None
+            if self._index_version != version:
+                self._credential_index = self._read()
+                self._index_version = version
+            entry = self._entry(self._credential_index, device_id, expected_device)
             if expected_device is not None and entry.device.fingerprint != expected_device.fingerprint:
                 raise ValueError("设备信任的 SSH 主机指纹已更改，请重新连接。")
+            # Every password change creates a new slot. Check the latest disk
+            # snapshot before reusing a secret, including after other app windows edit it.
+            if cached is not None and cached.slot == entry.slot:
+                return cached
             password = self._credential("get_password", entry.slot)
             if password is None:
                 raise RuntimeError("系统凭据库中没有该设备的密码，请编辑设备并重新输入。")
-            return password
+            return Credential(entry.slot, password)
 
     def delete(self, device_id: str) -> None:
         with self._locked():

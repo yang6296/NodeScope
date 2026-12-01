@@ -17,7 +17,7 @@ def main():
     for path in sorted((root / "nodescope").glob("*.py")):
         files[f"nodescope/{path.name}"] = path
 
-    dest = root / "dist/NodeScope-macOS.zip"
+    dest = root / "dist/NodeScope-macOS-source.zip"
     dest.parent.mkdir(exist_ok=True)
     pending = dest.with_suffix(".zip.tmp")
     with zipfile.ZipFile(pending, "w") as archive:

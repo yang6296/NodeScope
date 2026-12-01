@@ -1,11 +1,12 @@
 """Run independent ping and SSH checks without blocking the Tk event loop."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
 from time import time
 
 from .monitor import ProbeResult, ping_host, probe_device
+from .storage import Credential
 
 
 @dataclass
@@ -14,6 +15,7 @@ class LiveState:
     ping_time: float | None = None
     probe: ProbeResult | None = None
     probe_time: float | None = None
+    credential: Credential | None = field(default=None, repr=False)
 
 
 class Polling:
@@ -26,6 +28,7 @@ class Polling:
         self._events = SimpleQueue()
         self._ping_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ping")
         self._ssh_pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="ssh")
+        self._credential_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vault")
 
     def set_device(self, device):
         previous = self.devices.get(device.id)
@@ -42,7 +45,7 @@ class Polling:
 
     def _invalidate(self, device_id):
         self._versions[device_id] = self._versions.get(device_id, 0) + 1
-        for kind in ("ping", "ssh"):
+        for kind in ("ping", "ssh", "credential"):
             future = self._pending.pop((device_id, kind), None)
             if future:
                 future.cancel()
@@ -51,20 +54,34 @@ class Polling:
         for device_id in self.devices if device_ids is None else device_ids:
             device = self.devices[device_id]
             self._submit(device, "ping", self._ping_pool, ping_host, device.host)
-            previous = self.states[device_id].probe
-            # A bad saved password must never trigger repeated login attempts.
-            if previous and previous.status in {"untrusted", "host_key_changed"}:
+            state = self.states[device_id]
+            if state.probe and state.probe.status == "credential_error" and not manual:
                 continue
-            if previous and previous.status in {"auth_error", "credential_error", "dependency_error"} and not manual:
-                continue
-            self._submit(device, "ssh", self._ssh_pool, self._probe, device)
+            if (device_id, "ssh") not in self._pending:
+                self._submit(device, "credential", self._credential_pool, self._read, device,
+                             state.credential, manual)
 
-    def _probe(self, device):
+    def _read(self, device, previous, manual):
+        value = self.store.read_credential(device.id, expected_device=device,
+                                           cached=None if manual else previous)
+        return value, manual
+
+    def _credential_ready(self, device, state, future):
         try:
-            password = self.store.password(device.id, expected_device=device)
-        except (ValueError, RuntimeError) as error:
-            return ProbeResult(status="credential_error", message=str(error))
-        return probe_device(device, password, trusted_fingerprint=device.fingerprint or None)
+            credential, manual = future.result()
+        except (RuntimeError, ValueError, OSError) as error:
+            state.credential = None
+            state.probe = ProbeResult(status="credential_error", message=str(error))
+            return
+        rotated = state.credential != credential
+        state.credential = credential
+        status = state.probe.status if state.probe else None
+        if status in {"untrusted", "host_key_changed"}:
+            return
+        if status in {"auth_error", "dependency_error"} and not manual and not rotated:
+            return
+        self._submit(device, "ssh", self._ssh_pool, probe_device, device,
+                     credential.password, device.fingerprint or None)
 
     def _submit(self, device, kind, pool, operation, *args):
         key = (device.id, kind)
@@ -86,6 +103,10 @@ class Polling:
                 continue
             self._pending.pop((device_id, kind), None)
             state = self.states[device_id]
+            if kind == "credential":
+                self._credential_ready(self.devices[device_id], state, future)
+                changed.add(device_id)
+                continue
             try:
                 result = future.result()
             except Exception:
@@ -103,5 +124,6 @@ class Polling:
         return bool(self._pending)
 
     def close(self):
-        for pool in (self._ping_pool, self._ssh_pool):
+        for pool in (self._ping_pool, self._ssh_pool, self._credential_pool):
             pool.shutdown(wait=False, cancel_futures=True)
+        self.states.clear()

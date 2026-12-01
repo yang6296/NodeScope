@@ -78,6 +78,15 @@ class DeviceDialog(tk.Toplevel):
         if not self.saving:
             self.destroy()
 
+    def destroy(self):
+        super().destroy()
+        # Release widgets and their Tcl variable on Tk's thread. Otherwise
+        # the dialog -> entry -> master cycle can be collected by a worker.
+        self.controls.clear()
+        self.fields.clear()
+        self.error = None
+        self.visible = None
+
     def _set_saving(self, saving):
         self.saving = saving
         for control in self.controls:

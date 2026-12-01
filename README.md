@@ -4,10 +4,10 @@ NodeScope 是面向 Windows 和 macOS 的中文桌面应用，用于在同一个
 
 ## 开始使用
 
-1. Windows 用户双击 `dist/NodeScope.exe`。macOS 用户安装带 Tk 的 Python 3.11 或以上版本，解压 `dist/NodeScope-macOS.zip`，再双击其中的 `NodeScope.command`。首次启动需联网，在用户的应用支持目录内建立独立环境。也可使用下方构建流程生成原生 `.app`。
+1. 从 [Releases](https://github.com/yang6296/NodeScope/releases) 下载对应系统的文件。Windows 请将 `NodeScope-Windows-x64.zip` **完整解压**，保留同目录下的 `_internal` 文件夹，双击 `NodeScope/NodeScope.exe`。macOS 按芯片选择 Apple Silicon 或 Intel 压缩包，解压后打开 `NodeScope.app`。另外提供 `NodeScope-macOS-source.zip`，内含双击启动脚本，需要带 Tk 的 Python 3.11 或以上版本及首次联网安装依赖。
 2. 在设备上启用 SSH 服务，并准备可通过密码登录的普通账户。点击「添加设备」，填入 IP、用户名、密码和 SSH 端口，端口默认为 22。可为设备取一个容易辨认的名称。
 3. 首次采集会显示 SSH 主机公钥的 SHA256 指纹。在设备控制台或其他可信渠道核对指纹后，回到应用确认。重装系统或更换设备后，主机密钥可能变化，应用会要求再次核对。
-4. 在列表查看设备状态，选中设备查看硬件与负载。电脑打开应用时开始检测，默认每 10 秒刷新一次，也可手动刷新。
+4. 在列表查看设备状态。IP 地址左边是 SSH 用户名，右边直接显示设备密码。点击密码旁的「复制」可复制该行的完整密码。选中设备可查看硬件与负载。应用打开时开始检测，每 10 秒刷新一次，也可手动刷新。
 5. 选择「打开终端」登录，或将 SSH 命令复制到自己的终端。Windows 需要在系统可选功能中安装 OpenSSH 客户端。macOS 首次打开终端时可能会请求「自动化」权限。
 
 ## 读取设备状态
@@ -24,7 +24,7 @@ NodeScope 是面向 Windows 和 macOS 的中文桌面应用，用于在同一个
 
 ## 账户与配置
 
-密码由 Windows 凭据管理器或 macOS 钥匙串保存，用于应用的后台采集。设备名称、地址、用户名、端口和已确认的主机指纹写入当前用户的配置目录。
+密码由 Windows 凭据管理器或 macOS 钥匙串保存。V1.1 沿用 V1.0 的配置目录和凭据条目，使用同一系统账户升级时可以直接读取原设备。设备列表会明文显示密码，分享屏幕或截图时请注意这一列。点击复制后，完整密码会进入系统剪贴板。设备名称、地址、用户名、端口和已确认的主机指纹写入当前用户的配置目录。
 
 - Windows 使用 `%LOCALAPPDATA%\NodeScope`。
 - macOS 使用 `~/Library/Application Support/NodeScope`。
@@ -61,12 +61,12 @@ python -m unittest discover -s tests
 python -m PyInstaller --noconfirm NodeScope.spec
 ```
 
-Windows 产物为 `dist/NodeScope.exe`。macOS 产物为 `dist/NodeScope.app`，可用下列命令保留应用包的目录结构。
+Windows 运行 `python scripts/package_windows.py` 生成 `dist/NodeScope-Windows-x64.zip`，本地启动入口为 `dist/NodeScope/NodeScope.exe`。macOS 产物为 `dist/NodeScope.app`，可用下列命令保留应用包的目录结构。
 
 ```sh
 ditto -c -k --keepParent dist/NodeScope.app dist/NodeScope-macOS-native.zip
 ```
 
-任何开发平台均可执行 `python scripts/package_macos_source.py`，生成 `dist/NodeScope-macOS.zip`。其中包含可双击的源码启动脚本、所需模块和 macOS 使用说明。
+任何开发平台均可执行 `python scripts/package_macos_source.py`，生成 `dist/NodeScope-macOS-source.zip`。其中包含可双击的源码启动脚本、所需模块和 macOS 使用说明。
 
-仓库包含 GitHub Actions 工作流「Build NodeScope」，可手动运行或通过推送 `v*` 标签触发。它分别构建 Windows x64、Apple Silicon 和 Intel Mac 版本，执行单元测试与打包启动自检，然后将文件保存到对应运行记录的 Artifacts 中。macOS 的本机钥匙串授权、终端自动化权限和到真实设备的连接需在目标 Mac 上验证。
+GitHub Actions 工作流「Build NodeScope」支持手动构建。推送以 `V` 或 `v` 开头的版本标签，会触发 Windows x64、Apple Silicon 和 Intel Mac 构建，执行测试和启动自检，并在成功后将各平台的压缩包附到对应 Release。钥匙串授权、终端自动化权限和到实际设备的连接取决于使用环境。

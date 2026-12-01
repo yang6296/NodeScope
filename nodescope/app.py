@@ -9,6 +9,7 @@ from tkinter import messagebox, ttk
 from .dialogs import DeviceDialog
 from .inspector import Inspector, gib, percent
 from .polling import Polling
+from .row_buttons import PasswordButtons
 from .storage import CredentialCleanupError, Store
 from .terminal import open_terminal, ssh_command
 from .theme import BG, GREEN, GREY, INK, LINE, MUTED, RED, WHITE, Theme
@@ -27,6 +28,8 @@ class Dashboard:
         self.awaiting_prompt = None
         self.note_timer = None
         self.last_update = None
+        self._deferred_rows = set()
+        self._detail_key = None
         t, u = self.theme, self.theme.px
         root.title("NodeScope | 局域网设备")
         root.configure(bg=BG)
@@ -51,7 +54,7 @@ class Dashboard:
         self.count.pack(side="left", padx=(u(10), 0), pady=(u(4), 0))
         t.button(toolbar, "＋ 添加设备", self.add, "Primary").pack(side="right")
 
-        self.inspector = Inspector(body, t, self.edit, self.delete, self.verify, self.copy, self.terminal)
+        self.inspector = None
         self.panel = tk.Frame(body, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
         self.panel.pack(fill="both", expand=True)
         self._table()
@@ -94,9 +97,10 @@ class Dashboard:
     def _table(self):
         u = self.theme.px
         cols = [
-            ("#0", "Ping 状态", 104, 90), ("name", "设备名称", 190, 110),
-            ("host", "IP 地址", 190, 108), ("cpu", "CPU", 94, 55),
-            ("gpu", "GPU", 94, 55), ("ram", "已用内存", 160, 116),
+            ("#0", "Ping 状态", 90, 83), ("name", "设备名称", 148, 92),
+            ("username", "用户名", 90, 70), ("host", "IP 地址", 160, 122),
+            ("password", "密码", 142, 94), ("copy", "", 48, 48), ("cpu", "CPU", 75, 54),
+            ("gpu", "GPU", 75, 54), ("ram", "已用内存", 135, 114),
         ]
         self.table_frame = tk.Frame(self.panel, bg=WHITE)
         self.table_frame.pack(fill="both", expand=True)
@@ -104,20 +108,27 @@ class Dashboard:
                                  selectmode="browse", show="tree headings", height=4)
         for key, title, width, minimum in cols:
             self.tree.heading(key, text=title, anchor="w")
-            self.tree.column(key, width=u(width), minwidth=u(minimum), anchor="w", stretch=True)
+            self.tree.column(key, width=u(width), minwidth=u(minimum), anchor="w", stretch=key != "copy")
         self.tree.tag_configure("alternate", background="#F7F9FA")
+        self.password_buttons = PasswordButtons(self.tree, self.theme, self.copy_password,
+                                               self._has_password)
         bar = ttk.Scrollbar(self.table_frame, orient="vertical", command=self.tree.yview)
-        def scroll(first, last):
-            bar.set(first, last)
+        horizontal = ttk.Scrollbar(self.table_frame, orient="horizontal", command=self.tree.xview)
+        def scroll(scrollbar, first, last):
+            scrollbar.set(first, last)
             if float(first) <= 0 and float(last) >= 1:
-                bar.grid_remove()
-            else:
-                bar.grid()
-        self.tree.configure(yscrollcommand=scroll)
+                if scrollbar.winfo_manager():
+                    scrollbar.grid_remove()
+            elif not scrollbar.winfo_manager():
+                scrollbar.grid()
+            self.password_buttons.schedule()
+        self.tree.configure(yscrollcommand=lambda a, b: scroll(bar, a, b),
+                            xscrollcommand=lambda a, b: scroll(horizontal, a, b))
         self.table_frame.columnconfigure(0, weight=1)
         self.table_frame.rowconfigure(0, weight=1)
         self.tree.grid(row=0, column=0, sticky="nsew")
         bar.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
         self.tree.bind("<<TreeviewSelect>>", lambda _: self._detail())
         self.tree.bind("<Return>", lambda _: self.terminal())
 
@@ -143,7 +154,7 @@ class Dashboard:
         self.tree.see(device_id)
         self._detail()
 
-    def _render(self):
+    def _render(self, changed=None):
         devices = self.polling.devices
         if devices:
             self.empty.pack_forget()
@@ -151,13 +162,16 @@ class Dashboard:
                 self.table_frame.pack(fill="both", expand=True)
         else:
             self.table_frame.pack_forget()
-            self.inspector.pack_forget()
+            if self.inspector is not None:
+                self.inspector.pack_forget()
             self.empty.pack(fill="both", expand=True)
         self.count.configure(text=f"共 {len(devices)} 台")
         counts = {True: 0, False: 0, None: 0}
         for i, device in enumerate(devices.values()):
             state = self.polling.states[device.id]
             counts[state.ping] += 1
+            if changed is not None and device.id not in changed:
+                continue
             text = {True: " 可达", False: " 不可达", None: " 待检测"}[state.ping]
             metrics = state.probe.metrics if state.probe else None
             cpu = percent(metrics.cpu_percent) if metrics else "—"
@@ -165,7 +179,10 @@ class Dashboard:
             memory = "未提供" if metrics else "—"
             if metrics and metrics.memory_used_bytes is not None and metrics.memory_total_bytes:
                 memory = f"{metrics.memory_used_bytes / 1024 ** 3:.1f} / {gib(metrics.memory_total_bytes)}"
-            values = dict(text=text, values=(device.name, device.host, cpu, gpu, memory),
+            password = "不可用" if state.probe and state.probe.status == "credential_error" else "读取中…"
+            if state.credential is not None:
+                password = state.credential.password
+            values = dict(text=text, values=(device.name, device.username, device.host, password, "", cpu, gpu, memory),
                           image=self.dots[state.ping], tags=("alternate",) if i % 2 else ())
             if self.tree.exists(device.id):
                 self.tree.item(device.id, **values)
@@ -174,15 +191,23 @@ class Dashboard:
         for state, caption in ((True, "可达"), (False, "不可达"), (None, "待检测")):
             self.counters[state].configure(text=f" {caption} {counts[state]}")
         self._detail()
+        self.password_buttons.schedule()
         self._status()
 
     def _detail(self):
         device = self._selected()
         if device:
-            self.inspector.show(device, self.polling.states[device.id])
+            if self.inspector is None:
+                self.inspector = Inspector(self.panel.master, self.theme, self.edit, self.delete,
+                                           self.verify, self.copy, self.terminal)
+            state = self.polling.states[device.id]
+            key = (device, state.probe, state.probe_time)
+            if key != self._detail_key:
+                self.inspector.show(device, state)
+                self._detail_key = key
             if not self.inspector.winfo_manager():
                 self.inspector.pack(side="bottom", fill="x", pady=(self.theme.px(12), 0), before=self.panel)
-        else:
+        elif self.inspector is not None:
             self.inspector.pack_forget()
 
     def _status(self):
@@ -216,7 +241,10 @@ class Dashboard:
         changed = self.polling.collect()
         if changed:
             self.last_update = datetime.now().strftime("%H:%M:%S")
-            self._render()
+            self._deferred_rows.update(changed)
+        if self._deferred_rows and not self.root.grab_current():
+            self._render(self._deferred_rows)
+            self._deferred_rows.clear()
         try:
             while True:
                 callback, value = self.events.get_nowait()
@@ -230,7 +258,8 @@ class Dashboard:
                 self.awaiting_prompt = None
                 if result.status == "untrusted" and not self.root.grab_current():
                     self.root.after_idle(self.verify)
-        self.drain_timer = self.root.after(150, self._drain)
+        delay = 12 if self.store_busy else (50 if self.polling.busy else 150)
+        self.drain_timer = self.root.after(delay, self._drain)
 
     def _flash(self, text):
         if self.note_timer:
@@ -335,6 +364,16 @@ class Dashboard:
             self.root.clipboard_append(ssh_command(device))
             self._flash("已复制 SSH 命令")
 
+    def _has_password(self, device_id):
+        state = self.polling.states.get(device_id)
+        return state is not None and state.credential is not None
+
+    def copy_password(self, device_id):
+        if self._has_password(device_id):
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.polling.states[device_id].credential.password)
+            self._flash("已复制设备密码")
+
     def terminal(self):
         device = self._selected()
         if not device:
@@ -351,6 +390,9 @@ class Dashboard:
         self.root.after_cancel(self.drain_timer)
         if self.note_timer:
             self.root.after_cancel(self.note_timer)
+        self.password_buttons.close()
         self.polling.close()
         self.storage_pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
+        self.dots.clear()
+        self.icon = None

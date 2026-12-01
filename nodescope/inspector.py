@@ -100,3 +100,7 @@ class Inspector(tk.Frame):
             reading.configure(text=percent(value) if m else "—")
             fill.place(x=0, y=0, relheight=1, relwidth=max(0, min(1, (value or 0) / 100)))
             model.configure(text=description or ("未提供" if m else "—"))
+
+    def destroy(self):
+        super().destroy()
+        self.cmd = None

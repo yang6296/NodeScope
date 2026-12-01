@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+import threading
 import tkinter as tk
 import unittest
 from unittest.mock import patch
@@ -118,3 +119,106 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.ui.tree.get_children())
         self.assertFalse(self.vault.values)
         self.assertFalse(self.errors)
+
+    def test_visible_password_copy_rotation_and_delete(self):
+        self.probe.return_value = ProbeResult("connection_error", "SSH 服务不可达")
+        first = self.store.save(host="192.0.2.14", username="pi", password="test-1")
+        second = self.store.save(host="192.0.2.15", username="jetson", password="  T{e}st 密码  ")
+        with patch.object(self.vault, "get_password", wraps=self.vault.get_password) as get:
+            self.start()
+            self.root.deiconify()
+            self.settle(lambda: not self.ui.polling.busy and second.id in self.ui.password_buttons.buttons)
+            columns = self.ui.tree.cget("columns")
+            self.assertEqual(columns[columns.index("host") - 1:columns.index("host") + 2],
+                             ("username", "host", "password"))
+            self.assertEqual(self.ui.tree.set(second.id, "username"), "jetson")
+            self.assertEqual(self.ui.tree.set(second.id, "password"), "  T{e}st 密码  ")
+            self.ui._select(first.id)
+            with patch.object(self.root, "clipboard_clear"), patch.object(self.root, "clipboard_append") as copy:
+                self.ui.password_buttons.buttons[second.id].invoke()
+                copy.assert_called_once_with("  T{e}st 密码  ")
+            self.ui.refresh()
+            self.settle(lambda: not self.ui.polling.busy)
+            self.assertEqual(get.call_count, 2)
+        # A second running app can rotate the password without changing the address.
+        other = Store(self.directory, backend=self.vault)
+        other.save(host=second.host, username=second.username, device_id=second.id, password="rotated")
+        self.ui.refresh()
+        self.settle(lambda: self.ui.tree.set(second.id, "password") == "rotated")
+        self.ui._select(second.id)
+        self.ui.delete()
+        self.settle(lambda: not self.ui.store_busy)
+        self.assertFalse(self.ui._has_password(second.id))
+        self.assertNotIn(second.id, self.ui.password_buttons.buttons)
+
+    def test_credentials_display_before_slow_ssh_and_manual_retry(self):
+        device = self.store.save(host="192.0.2.16", username="pi", password="unit-test")
+        release = threading.Event()
+        def slow_probe(*args):
+            release.wait(3)
+            return ProbeResult("timeout", "SSH 超时")
+        self.probe.side_effect = slow_probe
+        self.start()
+        try:
+            self.settle(lambda: self.ui.tree.set(device.id, "password") == "unit-test")
+            self.assertTrue(self.ui.polling.busy)
+        finally:
+            release.set()
+        self.settle(lambda: not self.ui.polling.busy)
+        with patch.object(self.vault, "get_password", side_effect=PermissionError):
+            self.ui.refresh(True)
+            self.settle(lambda: self.ui.tree.set(device.id, "password") == "不可用")
+        with patch.object(self.root, "clipboard_clear") as clear:
+            self.ui.copy_password(device.id)
+            clear.assert_not_called()
+        self.ui.refresh(True)
+        self.settle(lambda: self.ui.tree.set(device.id, "password") == "unit-test")
+
+    def test_password_typing_defers_background_table_paints(self):
+        device = self.store.save(host="192.0.2.17", username="pi", password="fixture")
+        self.probe.return_value = ProbeResult("timeout", "SSH 超时")
+        self.start()
+        self.settle(lambda: not self.ui.polling.busy)
+        self.ui.add()
+        form = self.dialog()
+        self.ping.return_value = False
+        self.ui.refresh()
+        self.settle(lambda: not self.ui.polling.busy)
+        form.fields["password"].insert(0, "typing")
+        self.assertEqual(self.ui.tree.item(device.id, "text").strip(), "可达")
+        form.cancel()
+        self.settle(lambda: self.ui.tree.item(device.id, "text").strip() == "不可达")
+
+    def test_password_button_follows_cell_when_list_scrolls_or_resizes(self):
+        devices = [self.store.save(host=f"192.0.2.{n}", username="pi", password=f"demo-{n}")
+                   for n in range(1, 15)]
+        self.probe.return_value = ProbeResult("timeout", "SSH 超时")
+        self.start()
+        self.root.deiconify()
+        self.settle(lambda: not self.ui.polling.busy)
+        self.ui.tree.yview_moveto(1)
+        last = devices[-1].id
+        self.settle(lambda: last in self.ui.password_buttons.buttons)
+        self.assertNotIn(devices[0].id, self.ui.password_buttons.buttons)
+        # Use the same heading drag, resize and scroll events as a desktop user.
+        tree = self.ui.tree
+        x, _, width, _ = tree.bbox(last, "password")
+        divider = x + width
+        tree.event_generate("<ButtonPress-1>", x=divider, y=10)
+        tree.event_generate("<B1-Motion>", x=divider + 65, y=10)
+        tree.event_generate("<ButtonRelease-1>", x=divider + 65, y=10)
+        min_width, min_height = self.root.minsize()
+        self.root.geometry(f"{min_width}x{min_height}")
+        self.root.update()
+        tree.xview_moveto(1)
+        tree.yview_moveto(1)
+        self.root.update()
+        button = self.ui.password_buttons.buttons[last]
+        cx = button.winfo_x() + button.winfo_width() // 2
+        cy = button.winfo_y() + button.winfo_height() // 2
+        self.assertEqual(self.ui.tree.identify_row(cy), last)
+        col = self.ui.tree.identify_column(cx)
+        self.assertEqual(self.ui.tree.column(col, "id"), "copy")
+        with patch.object(self.root, "clipboard_clear"), patch.object(self.root, "clipboard_append") as copy:
+            button.invoke()
+            copy.assert_called_once_with("demo-14")

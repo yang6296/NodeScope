@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import time
 import threading
 import tkinter as tk
+from tkinter import font as tkfont
 import unittest
 from unittest.mock import patch
 
@@ -188,6 +189,63 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.ui.tree.item(device.id, "text").strip(), "可达")
         form.cancel()
         self.settle(lambda: self.ui.tree.item(device.id, "text").strip() == "不可达")
+
+    def test_flash_usage_refresh_zero_missing_and_ssh_failure(self):
+        device = self.store.save(host="192.0.2.18", username="pi", password="fixture")
+        with patch("nodescope.polling.Polling.refresh", return_value=None):
+            self.start()
+        tree = self.ui.tree
+        self.assertEqual(tree.cget("columns")[-2:], ("ram", "flash"))
+        self.assertEqual(tree.heading("flash", "text"), "已用闪存")
+        self.assertEqual(tree.set(device.id, "flash"), "—")
+        reading, fill, model = self.ui.inspector.metrics[3]
+        self.assertEqual(reading.cget("text"), "—")
+        for used, expected, percentage in ((8, "8.0 / 32.0 GiB", "25%"),
+                                           (0, "0.0 / 32.0 GiB", "0%"),
+                                           (12, "12.0 / 32.0 GiB", "38%"),
+                                           (None, "未提供", "未提供")):
+            with self.subTest(used_gib=used):
+                metrics = Metrics(cpu_percent=20, flash_used_bytes=None if used is None else used * 2**30,
+                                  flash_total_bytes=None if used is None else 32 * 2**30)
+                self.probe.return_value = ProbeResult("ok", "资源已更新", metrics=metrics)
+                self.ui.refresh()
+                self.settle(lambda: not self.ui.polling.busy)
+                self.assertEqual(tree.set(device.id, "flash"), expected)
+                self.assertEqual(tree.set(device.id, "cpu"), "20%")
+                self.assertEqual(reading.cget("text"), percentage)
+                self.assertIn("根文件系统 /", model.cget("text"))
+                if used is None:
+                    self.assertIn("未提供", model.cget("text"))
+                else:
+                    self.assertIn(f"已用 {used:.1f} GiB / 共 32.0 GiB", model.cget("text"))
+                self.assertAlmostEqual(float(fill.place_info()["relwidth"]), (used or 0) / 32)
+        self.probe.return_value = ProbeResult("connection_error", "SSH 服务不可达")
+        self.ui.refresh()
+        self.settle(lambda: not self.ui.polling.busy)
+        self.assertEqual(tree.set(device.id, "flash"), "—")
+        self.assertEqual(reading.cget("text"), "—")
+        self.assertIn("SSH 服务不可达", self.ui.inspector.ssh.cget("text"))
+
+    def test_flash_details_fit_wide_and_narrow_windows(self):
+        self.store.save(host="192.0.2.19", username="pi", password="fixture")
+        self.probe.return_value = ProbeResult("ok", "资源已更新", metrics=Metrics(
+            flash_used_bytes=128 * 2**30, flash_total_bytes=256 * 2**30))
+        self.start()
+        self.root.deiconify()
+        self.settle(lambda: not self.ui.polling.busy)
+        model = self.ui.inspector.metrics[3][2]
+        for width in (1240, 760):
+            with self.subTest(width=width):
+                self.root.geometry(f"{self.ui.theme.px(width)}x{self.ui.theme.px(740)}")
+                self.root.update()
+                self.assertTrue(model.winfo_ismapped())
+                font = tkfont.Font(root=self.root, font=model.cget("font"))
+                self.assertGreaterEqual(model.winfo_width(), max(font.measure(line) for line in
+                                                                 model.cget("text").splitlines()))
+                self.assertGreaterEqual(model.winfo_height(), 2 * font.metrics("linespace"))
+                self.assertLessEqual(model.winfo_rootx() + model.winfo_width(),
+                                     self.root.winfo_rootx() + self.root.winfo_width())
+                self.assertGreater(self.ui.tree.winfo_height(), self.ui.theme.px(45))
 
     def test_password_button_follows_cell_when_list_scrolls_or_resizes(self):
         devices = [self.store.save(host=f"192.0.2.{n}", username="pi", password=f"demo-{n}")

@@ -30,6 +30,8 @@ class Metrics:
     gpu_percent: float | None = None
     memory_total_bytes: int | None = None
     memory_used_bytes: int | None = None
+    flash_total_bytes: int | None = None
+    flash_used_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,17 @@ def ping_host(host: str) -> bool:
 
 # Every remote command is fixed and independent of device names and credentials.
 # Prefix telemetry lines so that login banners do not become part of the sample.
+_FLASH_SCRIPT = r'''
+# POSIX format keeps long filesystem names on one line; -k fixes units to KiB.
+# Read only the filesystem containing /, not an aggregate of mounted disks.
+if flash=$(df -Pk / 2>/dev/null); then
+    printf '%s\n' "$flash" | awk 'NF >= 6 && $NF == "/" {
+        print "NS1 flashtotal=" $(NF-4)
+        print "NS1 flashused=" $(NF-3)
+    }'
+fi
+'''
+
 _SCRIPT = r'''
 export LC_ALL=C
 field() { printf 'NS1 %s=%s\n' "$1" "$2"; }
@@ -96,6 +109,7 @@ cpu=$(lscpu 2>/dev/null | sed -n 's/^[[:space:]]*Model name:[[:space:]]*//p' | s
 [ -n "$cpu" ] || cpu=$(awk -F ': *' '/^(model name|Hardware)[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)
 field model "$cpu"
 awk '/^MemTotal:/ {print "NS1 memtotal=" $2} /^MemAvailable:/ {print "NS1 memavail=" $2}' /proc/meminfo
+''' + _FLASH_SCRIPT + r'''
 if command -v timeout >/dev/null && command -v nvidia-smi >/dev/null; then
     field nvidia "$(timeout -k 1 2 nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1)"
 fi
@@ -184,6 +198,9 @@ def _parse_metrics(output: bytes) -> Metrics | None:
         return None
     total, available = _integer(data.get('memtotal')), _integer(data.get('memavail'))
     used = total - available if total and available is not None and 0 <= available <= total else None
+    flash_total, flash_used = _integer(data.get('flashtotal')), _integer(data.get('flashused'))
+    if not flash_total or flash_used is None or flash_used > flash_total:
+        flash_total = flash_used = None
     gpu, gpu_usage = _gpu(data)
     return Metrics(
         hostname=data.get('hostname'), os_name=data.get('os', 'Linux').strip('"\''),
@@ -193,6 +210,8 @@ def _parse_metrics(output: bytes) -> Metrics | None:
         gpu_model=gpu, gpu_percent=gpu_usage,
         memory_total_bytes=total * 1024 if total else None,
         memory_used_bytes=used * 1024 if used is not None else None,
+        flash_total_bytes=flash_total * 1024 if flash_total is not None else None,
+        flash_used_bytes=flash_used * 1024 if flash_used is not None else None,
     )
 
 

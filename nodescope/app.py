@@ -33,7 +33,7 @@ class Dashboard:
         t, u = self.theme, self.theme.px
         root.title("NodeScope | 局域网设备")
         root.configure(bg=BG)
-        width = min(u(1080), root.winfo_screenwidth() - u(24))
+        width = min(u(1240), root.winfo_screenwidth() - u(24))
         height = min(u(740), root.winfo_screenheight() - u(85))
         root.geometry(f"{width}x{height}")
         root.minsize(min(width, u(760)), min(height, u(580)))
@@ -101,6 +101,7 @@ class Dashboard:
             ("username", "用户名", 90, 70), ("host", "IP 地址", 160, 122),
             ("password", "密码", 142, 94), ("copy", "", 48, 48), ("cpu", "CPU", 75, 54),
             ("gpu", "GPU", 75, 54), ("ram", "已用内存", 135, 114),
+            ("flash", "已用闪存", 150, 134),
         ]
         self.table_frame = tk.Frame(self.panel, bg=WHITE)
         self.table_frame.pack(fill="both", expand=True)
@@ -179,10 +180,13 @@ class Dashboard:
             memory = "未提供" if metrics else "—"
             if metrics and metrics.memory_used_bytes is not None and metrics.memory_total_bytes:
                 memory = f"{metrics.memory_used_bytes / 1024 ** 3:.1f} / {gib(metrics.memory_total_bytes)}"
+            flash = "未提供" if metrics else "—"
+            if metrics and metrics.flash_used_bytes is not None and metrics.flash_total_bytes:
+                flash = f"{metrics.flash_used_bytes / 1024 ** 3:.1f} / {gib(metrics.flash_total_bytes)}"
             password = "不可用" if state.probe and state.probe.status == "credential_error" else "读取中…"
             if state.credential is not None:
                 password = state.credential.password
-            values = dict(text=text, values=(device.name, device.username, device.host, password, "", cpu, gpu, memory),
+            values = dict(text=text, values=(device.name, device.username, device.host, password, "", cpu, gpu, memory, flash),
                           image=self.dots[state.ping], tags=("alternate",) if i % 2 else ())
             if self.tree.exists(device.id):
                 self.tree.item(device.id, **values)

@@ -1,7 +1,11 @@
 import base64
 import hashlib
 import logging
+from pathlib import Path
+import shlex
+import shutil
 import socket
+import subprocess
 import threading
 import unittest
 from contextlib import closing
@@ -67,6 +71,78 @@ class MetricsTests(unittest.TestCase):
 
     def test_non_linux(self):
         self.assertIsNone(monitor._parse_metrics(b'NS1 kernel=Darwin\n'))
+
+    def test_root_flash_capacity_uses_kib_and_preserves_zero_usage(self):
+        for used in (0, 12582912, 31457280):
+            with self.subTest(used=used):
+                sample = JETSON + f'NS1 flashtotal=31457280\nNS1 flashused={used}\n'.encode()
+                result = monitor._parse_metrics(sample)
+                self.assertEqual(result.flash_total_bytes, 31457280 * 1024)
+                self.assertEqual(result.flash_used_bytes, used * 1024)
+                self.assertEqual(result.memory_used_bytes, 5000000 * 1024)
+
+    def test_invalid_or_missing_flash_does_not_discard_other_metrics(self):
+        for total, used in ((None, None), ('100', None), (None, '20'), ('0', '0'),
+                            ('100', '101'), ('100', '-1'), ('-100', '10'),
+                            ('bad', '10'), ('100', '1.5'), ('1e9', '10'),
+                            ('100', 'N/A'), ('1000000000000000000', '10')):
+            with self.subTest(total=total, used=used):
+                extra = ''.join(f'NS1 {key}={value}\n' for key, value in
+                                (('flashtotal', total), ('flashused', used)) if value is not None)
+                result = monitor._parse_metrics(JETSON + extra.encode())
+                self.assertIsNone(result.flash_total_bytes)
+                self.assertIsNone(result.flash_used_bytes)
+                self.assertEqual(result.cpu_percent, 20.0)
+                self.assertEqual(result.memory_used_bytes, 5000000 * 1024)
+
+
+class FlashCommandTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shell = shutil.which('sh')
+        if cls.shell is None and (git := shutil.which('git')):
+            # Git for Windows may have its shell outside PATH.
+            candidate = Path(git).parent.parent / 'bin' / 'sh.exe'
+            if candidate.is_file():
+                cls.shell = str(candidate)
+        if cls.shell is None:
+            raise unittest.SkipTest('A POSIX shell is required to exercise the remote df command')
+
+    def sample(self, output, returncode=0):
+        script = ('df() { [ "$#" -eq 2 ] && [ "$1" = -Pk ] && [ "$2" = / ] || return 2; '
+                  f"printf '%s\\n' {shlex.quote(output)}; return {returncode}; }}\n" + monitor._FLASH_SCRIPT)
+        result = subprocess.run([self.shell, '-c', script], capture_output=True, timeout=5, check=True)
+        return monitor._parse_metrics(JETSON + result.stdout)
+
+    def test_gnu_and_busybox_formats_read_only_root_and_do_not_use_available(self):
+        for output in (
+            'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+            '/dev/mmcblk0p2 31457280 12582912 17301504 43% /',
+            'Filesystem 1K-blocks Used Available Use% Mounted on\n'
+            '/dev/root 31457280 12582912 17301504 43% /',
+            'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+            '/dev/mapper/a-very-long-volume-name 31457280 12582912 17301504 43% /\n'
+            '/dev/sda1 1000000 900000 100000 90% /mnt/data',
+        ):
+            with self.subTest(output=output):
+                result = self.sample(output)
+                self.assertEqual(result.flash_total_bytes, 31457280 * 1024)
+                self.assertEqual(result.flash_used_bytes, 12582912 * 1024)
+
+    def test_failed_missing_or_malformed_df_keeps_other_metrics(self):
+        for output, code in (
+            ('Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+             '/dev/root 100 20 70 23% /', 1),
+            ('', 127),
+            ('Filesystem 1024-blocks Used Available Capacity Mounted on', 0),
+            ('broken output', 0),
+            ('/dev/root not-a-number 20 70 23% /', 0),
+        ):
+            with self.subTest(output=output, code=code):
+                result = self.sample(output, code)
+                self.assertIsNone(result.flash_total_bytes)
+                self.assertIsNone(result.flash_used_bytes)
+                self.assertEqual(result.cpu_percent, 20.0)
 
 
 class PingTests(unittest.TestCase):
@@ -175,6 +251,7 @@ class LocalSshTests(unittest.TestCase):
         self.assertEqual(result.metrics.hostname, 'jetson-dev')
         self.assertEqual(auth, ['test-user'])
         self.assertEqual(commands, [monitor._COMMAND.encode()])
+        self.assertIn(b'df -Pk /', commands[0])
         self.assertNotIn(b'fixture-password', commands[0])
 
     def test_wrong_password_is_distinct_from_ping(self):

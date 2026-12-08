@@ -36,10 +36,12 @@ class Inspector(tk.Frame):
         hardware = tk.Frame(self, bg=WHITE)
         hardware.pack(fill="x", padx=u(18), pady=u(9))
         self.metrics = []
-        for i, title in enumerate(("CPU", "GPU", "内存")):
+        blocks = []
+        for i, title in enumerate(("CPU", "GPU", "内存", "闪存")):
             hardware.columnconfigure(i, weight=1, uniform="metric")
             block = tk.Frame(hardware, bg=WHITE)
             block.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else u(15), u(9)))
+            blocks.append(block)
             top = tk.Frame(block, bg=WHITE)
             top.pack(fill="x")
             theme.label(top, title, 13, INK, bold=True).pack(side="left")
@@ -48,10 +50,25 @@ class Inspector(tk.Frame):
             rail = tk.Frame(block, bg="#E4EBF0", height=u(4))
             rail.pack(fill="x", pady=(u(6), u(5)))
             fill = tk.Frame(rail, bg="#4D89B2")
-            model = theme.label(block, size=12, fg=MUTED, justify="left", height=2)
+            model = theme.label(block, size=12, fg=MUTED, justify="left", height=2, width=1)
             model.pack(fill="x", anchor="w")
             model.bind("<Configure>", lambda e, label=model: label.configure(wraplength=max(1, e.width-2)))
             self.metrics.append((reading, fill, model))
+        columns = 4
+        def layout_metrics(event):
+            nonlocal columns
+            count = 4 if event.width >= u(1000) else 2
+            if count == columns:
+                return
+            columns = count
+            for i in range(4):
+                hardware.columnconfigure(i, weight=1 if i < count else 0,
+                                         uniform="metric" if i < count else "")
+            for i, block in enumerate(blocks):
+                row, column = divmod(i, count)
+                block.grid(row=row, column=column, padx=(0 if column == 0 else u(15), u(9)),
+                           pady=(0 if row == 0 else u(12), 0))
+        hardware.bind("<Configure>", layout_metrics)
         bar = tk.Frame(self, bg="#F5F8FA")
         bar.pack(fill="x", side="bottom")
         theme.button(bar, "打开终端", terminal, "Primary").pack(side="right", padx=(0, u(14)), pady=u(8))
@@ -91,10 +108,15 @@ class Inspector(tk.Frame):
         memory = f"共 {gib(total)}" if total is not None else ""
         if used is not None and total is not None:
             memory = f"已用 {gib(used)} / 共 {gib(total)}"
+        flash_used, flash_total = (m.flash_used_bytes, m.flash_total_bytes) if m else (None, None)
+        flash = "根文件系统 /\n" + ("未提供" if m else "—")
+        if flash_used is not None and flash_total:
+            flash = f"根文件系统 /\n已用 {gib(flash_used)} / 共 {gib(flash_total)}"
         values = (
             (m.cpu_percent if m else None, cpu),
             (m.gpu_percent if m else None, m.gpu_model if m else None),
             (100 * used / total if total and used is not None else None, memory),
+            (100 * flash_used / flash_total if flash_total and flash_used is not None else None, flash),
         )
         for (reading, fill, model), (value, description) in zip(self.metrics, values):
             reading.configure(text=percent(value) if m else "—")

@@ -25,8 +25,8 @@ if on_mac:
         bundle_identifier="app.nodescope.desktop",
         info_plist={
             "CFBundleDisplayName": "NodeScope",
-            "CFBundleShortVersionString": "1.2.0",
-            "CFBundleVersion": "3",
+            "CFBundleShortVersionString": "1.3.0",
+            "CFBundleVersion": "4",
             "NSHighResolutionCapable": True,
             "NSLocalNetworkUsageDescription": "NodeScope 通过 ping 和 SSH 访问您添加的局域网设备。",
             "NSAppleEventsUsageDescription": "NodeScope 使用终端打开所选设备的 SSH 会话。",

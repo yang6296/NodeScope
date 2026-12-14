@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from nodescope.app import Dashboard
 from nodescope.dialogs import DeviceDialog
+from nodescope.disk import DiskUsage
 from nodescope.monitor import Metrics, ProbeResult
 from nodescope.storage import Store
 
@@ -190,14 +191,14 @@ class DesktopTests(unittest.TestCase):
         form.cancel()
         self.settle(lambda: self.ui.tree.item(device.id, "text").strip() == "不可达")
 
-    def test_flash_usage_refresh_zero_missing_and_ssh_failure(self):
+    def test_disk_usage_refresh_zero_missing_and_ssh_failure(self):
         device = self.store.save(host="192.0.2.18", username="pi", password="fixture")
         with patch("nodescope.polling.Polling.refresh", return_value=None):
             self.start()
         tree = self.ui.tree
-        self.assertEqual(tree.cget("columns")[-2:], ("ram", "flash"))
-        self.assertEqual(tree.heading("flash", "text"), "已用闪存")
-        self.assertEqual(tree.set(device.id, "flash"), "—")
+        self.assertEqual(tree.cget("columns")[-2:], ("ram", "disk"))
+        self.assertEqual(tree.heading("disk", "text"), "硬盘")
+        self.assertEqual(tree.set(device.id, "disk"), "—")
         reading, fill, model = self.ui.inspector.metrics[3]
         self.assertEqual(reading.cget("text"), "—")
         for used, expected, percentage in ((8, "8.0 / 32.0 GiB", "25%"),
@@ -205,31 +206,40 @@ class DesktopTests(unittest.TestCase):
                                            (12, "12.0 / 32.0 GiB", "38%"),
                                            (None, "未提供", "未提供")):
             with self.subTest(used_gib=used):
-                metrics = Metrics(cpu_percent=20, flash_used_bytes=None if used is None else used * 2**30,
-                                  flash_total_bytes=None if used is None else 32 * 2**30)
+                disk = DiskUsage(32 * 2**30, used * 2**30, 2) if used is not None else None
+                metrics = Metrics(cpu_percent=20, disk=disk)
                 self.probe.return_value = ProbeResult("ok", "资源已更新", metrics=metrics)
                 self.ui.refresh()
                 self.settle(lambda: not self.ui.polling.busy)
-                self.assertEqual(tree.set(device.id, "flash"), expected)
+                self.assertEqual(tree.set(device.id, "disk"), expected)
                 self.assertEqual(tree.set(device.id, "cpu"), "20%")
                 self.assertEqual(reading.cget("text"), percentage)
-                self.assertIn("根文件系统 /", model.cget("text"))
                 if used is None:
                     self.assertIn("未提供", model.cget("text"))
                 else:
-                    self.assertIn(f"已用 {used:.1f} GiB / 共 32.0 GiB", model.cget("text"))
+                    self.assertIn("2 块盘", model.cget("text"))
+                    self.assertIn(expected, model.cget("text"))
                 self.assertAlmostEqual(float(fill.place_info()["relwidth"]), (used or 0) / 32)
+        for used, expected in ((8 * 2**30, "≥8.0 / 64.0 GiB"), (None, "— / 64.0 GiB")):
+            metrics = Metrics(disk=DiskUsage(64 * 2**30, used, 2, partial=True))
+            self.probe.return_value = ProbeResult("ok", "资源已更新", metrics=metrics)
+            self.ui.refresh()
+            self.settle(lambda: not self.ui.polling.busy)
+            self.assertEqual(tree.set(device.id, "disk"), expected)
+            self.assertIn(expected, model.cget("text"))
+            self.assertEqual(reading.cget("text"), "未提供")
+            self.assertEqual(float(fill.place_info()["relwidth"]), 0)
         self.probe.return_value = ProbeResult("connection_error", "SSH 服务不可达")
         self.ui.refresh()
         self.settle(lambda: not self.ui.polling.busy)
-        self.assertEqual(tree.set(device.id, "flash"), "—")
+        self.assertEqual(tree.set(device.id, "disk"), "—")
         self.assertEqual(reading.cget("text"), "—")
         self.assertIn("SSH 服务不可达", self.ui.inspector.ssh.cget("text"))
 
-    def test_flash_details_fit_wide_and_narrow_windows(self):
+    def test_disk_details_fit_wide_and_narrow_windows(self):
         self.store.save(host="192.0.2.19", username="pi", password="fixture")
         self.probe.return_value = ProbeResult("ok", "资源已更新", metrics=Metrics(
-            flash_used_bytes=128 * 2**30, flash_total_bytes=256 * 2**30))
+            disk=DiskUsage(256 * 2**30, 128 * 2**30, 1)))
         self.start()
         self.root.deiconify()
         self.settle(lambda: not self.ui.polling.busy)

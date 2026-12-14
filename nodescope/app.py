@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 from .dialogs import DeviceDialog
-from .inspector import Inspector, gib, percent
+from .inspector import Inspector, disk_space, gib, percent
 from .polling import Polling
 from .row_buttons import PasswordButtons
 from .storage import CredentialCleanupError, Store
@@ -101,7 +101,7 @@ class Dashboard:
             ("username", "用户名", 90, 70), ("host", "IP 地址", 160, 122),
             ("password", "密码", 142, 94), ("copy", "", 48, 48), ("cpu", "CPU", 75, 54),
             ("gpu", "GPU", 75, 54), ("ram", "已用内存", 135, 114),
-            ("flash", "已用闪存", 150, 134),
+            ("disk", "硬盘", 166, 148),
         ]
         self.table_frame = tk.Frame(self.panel, bg=WHITE)
         self.table_frame.pack(fill="both", expand=True)
@@ -180,13 +180,11 @@ class Dashboard:
             memory = "未提供" if metrics else "—"
             if metrics and metrics.memory_used_bytes is not None and metrics.memory_total_bytes:
                 memory = f"{metrics.memory_used_bytes / 1024 ** 3:.1f} / {gib(metrics.memory_total_bytes)}"
-            flash = "未提供" if metrics else "—"
-            if metrics and metrics.flash_used_bytes is not None and metrics.flash_total_bytes:
-                flash = f"{metrics.flash_used_bytes / 1024 ** 3:.1f} / {gib(metrics.flash_total_bytes)}"
+            disk = disk_space(metrics.disk) if metrics else "—"
             password = "不可用" if state.probe and state.probe.status == "credential_error" else "读取中…"
             if state.credential is not None:
                 password = state.credential.password
-            values = dict(text=text, values=(device.name, device.username, device.host, password, "", cpu, gpu, memory, flash),
+            values = dict(text=text, values=(device.name, device.username, device.host, password, "", cpu, gpu, memory, disk),
                           image=self.dots[state.ping], tags=("alternate",) if i % 2 else ())
             if self.tree.exists(device.id):
                 self.tree.item(device.id, **values)

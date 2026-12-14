@@ -17,6 +17,8 @@ import subprocess
 import sys
 import threading
 
+from .disk import DISK_SCRIPT, DiskUsage, disk_usage
+
 
 @dataclass(frozen=True)
 class Metrics:
@@ -30,8 +32,7 @@ class Metrics:
     gpu_percent: float | None = None
     memory_total_bytes: int | None = None
     memory_used_bytes: int | None = None
-    flash_total_bytes: int | None = None
-    flash_used_bytes: int | None = None
+    disk: DiskUsage | None = None
 
 
 @dataclass(frozen=True)
@@ -78,17 +79,6 @@ def ping_host(host: str) -> bool:
 
 # Every remote command is fixed and independent of device names and credentials.
 # Prefix telemetry lines so that login banners do not become part of the sample.
-_FLASH_SCRIPT = r'''
-# POSIX format keeps long filesystem names on one line; -k fixes units to KiB.
-# Read only the filesystem containing /, not an aggregate of mounted disks.
-if flash=$(df -Pk / 2>/dev/null); then
-    printf '%s\n' "$flash" | awk 'NF >= 6 && $NF == "/" {
-        print "NS1 flashtotal=" $(NF-4)
-        print "NS1 flashused=" $(NF-3)
-    }'
-fi
-'''
-
 _SCRIPT = r'''
 export LC_ALL=C
 field() { printf 'NS1 %s=%s\n' "$1" "$2"; }
@@ -109,7 +99,7 @@ cpu=$(lscpu 2>/dev/null | sed -n 's/^[[:space:]]*Model name:[[:space:]]*//p' | s
 [ -n "$cpu" ] || cpu=$(awk -F ': *' '/^(model name|Hardware)[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)
 field model "$cpu"
 awk '/^MemTotal:/ {print "NS1 memtotal=" $2} /^MemAvailable:/ {print "NS1 memavail=" $2}' /proc/meminfo
-''' + _FLASH_SCRIPT + r'''
+''' + DISK_SCRIPT + r'''
 if command -v timeout >/dev/null && command -v nvidia-smi >/dev/null; then
     field nvidia "$(timeout -k 1 2 nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1)"
 fi
@@ -189,18 +179,20 @@ def _gpu(data: dict[str, str]) -> tuple[str | None, float | None]:
 
 def _parse_metrics(output: bytes) -> Metrics | None:
     data = {}
+    df_lines = []
     for line in output.decode('utf-8', 'replace').splitlines():
         if line.startswith('NS1 '):
             key, separator, value = line[4:].partition('=')
-            if separator and value.strip():
+            if key == 'df' and separator:
+                df_lines.append(value)
+            elif key == 'disks' and separator:
+                data[key] = value
+            elif separator and value.strip():
                 data[key] = ''.join(c for c in value.strip()[:1024] if c.isprintable())
     if data.get('kernel') != 'Linux':
         return None
     total, available = _integer(data.get('memtotal')), _integer(data.get('memavail'))
     used = total - available if total and available is not None and 0 <= available <= total else None
-    flash_total, flash_used = _integer(data.get('flashtotal')), _integer(data.get('flashused'))
-    if not flash_total or flash_used is None or flash_used > flash_total:
-        flash_total = flash_used = None
     gpu, gpu_usage = _gpu(data)
     return Metrics(
         hostname=data.get('hostname'), os_name=data.get('os', 'Linux').strip('"\''),
@@ -210,8 +202,7 @@ def _parse_metrics(output: bytes) -> Metrics | None:
         gpu_model=gpu, gpu_percent=gpu_usage,
         memory_total_bytes=total * 1024 if total else None,
         memory_used_bytes=used * 1024 if used is not None else None,
-        flash_total_bytes=flash_total * 1024 if flash_total is not None else None,
-        flash_used_bytes=flash_used * 1024 if flash_used is not None else None,
+        disk=disk_usage(data.get('disks', ''), df_lines),
     )
 
 

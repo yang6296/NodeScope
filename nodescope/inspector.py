@@ -13,6 +13,19 @@ def gib(value):
     return f"{value / (1024 ** 3):.1f} GiB"
 
 
+def disk_space(disk):
+    if not disk:
+        return "未提供"
+    used = "—"
+    if disk.used_bytes is not None:
+        if disk.partial:
+            # Round a lower bound down, even when the nearest tenth is higher.
+            used = f"≥{(disk.used_bytes * 10 // 1024 ** 3) / 10:.1f}"
+        else:
+            used = f"{disk.used_bytes / 1024 ** 3:.1f}"
+    return f"{used} / {gib(disk.total_bytes)}"
+
+
 class Inspector(tk.Frame):
     def __init__(self, parent, theme, edit, delete, verify, copy, terminal):
         super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground=LINE)
@@ -37,7 +50,7 @@ class Inspector(tk.Frame):
         hardware.pack(fill="x", padx=u(18), pady=u(9))
         self.metrics = []
         blocks = []
-        for i, title in enumerate(("CPU", "GPU", "内存", "闪存")):
+        for i, title in enumerate(("CPU", "GPU", "内存", "硬盘")):
             hardware.columnconfigure(i, weight=1, uniform="metric")
             block = tk.Frame(hardware, bg=WHITE)
             block.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else u(15), u(9)))
@@ -108,15 +121,23 @@ class Inspector(tk.Frame):
         memory = f"共 {gib(total)}" if total is not None else ""
         if used is not None and total is not None:
             memory = f"已用 {gib(used)} / 共 {gib(total)}"
-        flash_used, flash_total = (m.flash_used_bytes, m.flash_total_bytes) if m else (None, None)
-        flash = "根文件系统 /\n" + ("未提供" if m else "—")
-        if flash_used is not None and flash_total:
-            flash = f"根文件系统 /\n已用 {gib(flash_used)} / 共 {gib(flash_total)}"
+        disk = m.disk if m else None
+        disk_percent = None
+        disk_description = ""
+        if disk:
+            scope = "已挂载用量 / 整盘容量"
+            if disk.used_bytes is None:
+                scope = "用量未知 / 整盘容量"
+            elif disk.partial:
+                scope = "部分用量 / 整盘容量"
+            else:
+                disk_percent = 100 * disk.used_bytes / disk.total_bytes
+            disk_description = f"{disk.disk_count} 块盘 · {scope}\n{disk_space(disk)}"
         values = (
             (m.cpu_percent if m else None, cpu),
             (m.gpu_percent if m else None, m.gpu_model if m else None),
             (100 * used / total if total and used is not None else None, memory),
-            (100 * flash_used / flash_total if flash_total and flash_used is not None else None, flash),
+            (disk_percent, disk_description),
         )
         for (reading, fill, model), (value, description) in zip(self.metrics, values):
             reading.configure(text=percent(value) if m else "—")
